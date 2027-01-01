@@ -80,7 +80,7 @@ def check_password(pw, stored):
     return hmac.compare_digest(hash_password(pw, salt).split("$",1)[1], digest)
 
 @app.get("/")
-def home(): return send_from_directory("static", "index.html")
+def home(): return send_from_directory(".", "index.html")
 
 @app.get("/api/me")
 def me(): return jsonify(user=user_from_session())
