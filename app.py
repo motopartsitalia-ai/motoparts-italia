@@ -1,4 +1,3 @@
-
 import os, secrets, hashlib, hmac, csv, io, json, uuid
 from functools import wraps
 from flask import Flask, request, jsonify, session, send_from_directory
@@ -30,8 +29,17 @@ def init_db():
             CREATE TABLE IF NOT EXISTS users(
               id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
               password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('private','shop')),
-              city TEXT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+              city TEXT NOT NULL,
+              phone TEXT DEFAULT '',
+              whatsapp TEXT DEFAULT '',
+              show_phone BOOLEAN NOT NULL DEFAULT FALSE,
+              show_whatsapp BOOLEAN NOT NULL DEFAULT FALSE,
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT DEFAULT '';
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp TEXT DEFAULT '';
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS show_phone BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS show_whatsapp BOOLEAN NOT NULL DEFAULT FALSE;
             CREATE TABLE IF NOT EXISTS listings(
               id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
               title TEXT NOT NULL, brand TEXT NOT NULL, model TEXT NOT NULL, year TEXT NOT NULL,
@@ -67,7 +75,7 @@ def user_from_session():
     con = db()
     try:
         with con.cursor() as cur:
-            cur.execute("SELECT id,name,email,role,city FROM users WHERE id=%s", (session["user_id"],))
+            cur.execute("SELECT id,name,email,role,city,phone,whatsapp,show_phone,show_whatsapp FROM users WHERE id=%s", (session["user_id"],))
             u = cur.fetchone()
         return dict(u) if u else None
     finally: con.close()
@@ -93,6 +101,28 @@ def home(): return send_from_directory(BASE, "index.html")
 
 @app.get("/api/me")
 def me(): return jsonify(user=user_from_session())
+
+@app.put("/api/profile")
+@login_required
+def update_profile():
+    d = request.get_json(force=True)
+    phone = str(d.get("phone", "")).strip()
+    whatsapp = str(d.get("whatsapp", phone)).strip()
+    show_phone = bool(d.get("show_phone", False))
+    show_whatsapp = bool(d.get("show_whatsapp", False))
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute(
+                """UPDATE users
+                   SET phone=%s, whatsapp=%s, show_phone=%s, show_whatsapp=%s
+                   WHERE id=%s""",
+                (phone, whatsapp, show_phone, show_whatsapp, session["user_id"])
+            )
+        con.commit()
+    finally:
+        con.close()
+    return jsonify(user=user_from_session())
 
 @app.post("/api/register")
 def register():
@@ -129,7 +159,7 @@ def logout(): session.clear(); return jsonify(ok=True)
 @app.get("/api/listings")
 def listings():
     q=request.args.get("q","").strip(); cat=request.args.get("category","").strip()
-    sql="SELECT l.*,u.name seller,u.role seller_type FROM listings l JOIN users u ON u.id=l.user_id WHERE l.status='active'"
+    sql="SELECT l.*,u.name seller,u.role seller_type, CASE WHEN u.show_phone THEN u.phone ELSE '' END AS seller_phone, CASE WHEN u.show_whatsapp THEN u.whatsapp ELSE '' END AS seller_whatsapp FROM listings l JOIN users u ON u.id=l.user_id WHERE l.status='active'"
     args=[]
     if q:
         sql += " AND (l.title ILIKE %s OR l.brand ILIKE %s OR l.model ILIKE %s OR l.oem_code ILIKE %s)"
@@ -226,6 +256,22 @@ def wanted():
         con.commit()
     finally: con.close()
     return jsonify(id=new_id,ok=True),201
+
+@app.get("/api/wanted")
+def wanted_list():
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""SELECT w.id,w.user_id,w.description,w.brand,w.model,w.year,w.created_at,
+                                  u.name AS seeker,u.role AS seeker_type,u.city AS seeker_city,
+                                  CASE WHEN u.show_phone THEN u.phone ELSE '' END AS seeker_phone,
+                                  CASE WHEN u.show_whatsapp THEN u.whatsapp ELSE '' END AS seeker_whatsapp
+                           FROM wanted w JOIN users u ON u.id=w.user_id
+                           ORDER BY w.created_at DESC""")
+            rows = cur.fetchall()
+    finally:
+        con.close()
+    return jsonify(items=[dict(r) for r in rows])
 
 @app.post("/api/messages")
 @login_required
